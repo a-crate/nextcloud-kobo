@@ -37,6 +37,7 @@ if [ -f /mnt/onboard/.adds/nextcloud-kobo/UNINSTALL ]; then
   echo "$(date) Uninstalling NextCloud-Kobo" >> /mnt/onboard/.adds/nextcloud-kobo/nextcloud-kobo.log
   rm -rf /usr/local/nextcloud-kobo
   rm -rf /mnt/onboard/.adds/nextcloud-kobo
+  rm -f /mnt/onboard/.adds/nm/nextcloud-kobo
   rm -rf /etc/rules.d/*nextcloud-kobo*.rules
   exit 0
 fi

@@ -10,13 +10,28 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
+const (
+	// dbusName is the well-known name owned by the daemon on the system bus. It is also used as the
+	// interface name, and it is what the manual sync client (nextcloud-kobo -request-sync) calls.
+	dbusName = "com.github.aleskandro.nextcloudkobo"
+	// dbusPath is the object path at which the daemon exports its interface.
+	dbusPath = dbus.ObjectPath("/nextcloudkobo")
+	// nickelDBusName and nickelDBusPath are the NickelDBus service used to show toasts, rescan the
+	// library and keep the wireless connection alive.
+	nickelDBusName = "com.github.shermp.nickeldbus"
+	nickelDBusPath = dbus.ObjectPath("/nickeldbus")
+)
+
 type NetworkConnectionReconciler struct {
-	conn          *dbus.Conn
-	dbusChan      chan *dbus.Signal
-	config        *Config
-	toastsChan    chan string
-	wg            *sync.WaitGroup
-	syncCtx       context.Context
+	conn       *dbus.Conn
+	dbusChan   chan *dbus.Signal
+	config     *Config
+	toastsChan chan string
+	// syncRequests is the trigger channel of the sync loop. It is buffered so that requests can be
+	// coalesced without ever blocking the caller.
+	syncRequests chan struct{}
+	// The fields below are owned by the sync loop goroutine and must not be accessed elsewhere.
+	wg            sync.WaitGroup
 	syncCtxCancel context.CancelFunc
 }
 
@@ -35,14 +50,99 @@ func NewNetworkConnectionReconciler(config *Config, ctx context.Context) *Networ
 	}
 	conn.Signal(ch)
 	n := &NetworkConnectionReconciler{
-		conn:       conn,
-		dbusChan:   ch,
-		config:     config,
-		toastsChan: make(chan string, 16),
-		wg:         &sync.WaitGroup{},
+		conn:         conn,
+		dbusChan:     ch,
+		config:       config,
+		toastsChan:   make(chan string, 16),
+		syncRequests: make(chan struct{}, 1),
 	}
+	n.exportSyncInterface()
 	go n.dispatchMessages(ctx)
+	go n.runSyncLoop(ctx)
 	return n
+}
+
+// exportSyncInterface exposes the daemon's D-Bus interface so that manual sync requests can be sent to
+// this process. If the name cannot be owned, the daemon keeps running with network-triggered sync only;
+// manual sync clients will report that the daemon is unavailable.
+func (n *NetworkConnectionReconciler) exportSyncInterface() {
+	reply, err := n.conn.RequestName(dbusName, dbus.NameFlagDoNotQueue)
+	if err != nil {
+		log.Printf("Failed to request the D-Bus name %s: %v", dbusName, err)
+		log.Println("Manual sync requests will not be accepted")
+		return
+	}
+	if reply != dbus.RequestNameReplyPrimaryOwner {
+		log.Printf("The D-Bus name %s is already owned by another process (reply: %d)", dbusName, reply)
+		log.Println("Manual sync requests will not be accepted")
+		return
+	}
+	if err := n.conn.Export(n, dbusPath, dbusName); err != nil {
+		log.Printf("Failed to export the D-Bus interface %s: %v", dbusName, err)
+	}
+}
+
+// SyncNow is exported on D-Bus at dbusPath. It requests a fresh sync and returns immediately; the sync
+// itself runs asynchronously and its outcome is reported through a Nickel toast.
+func (n *NetworkConnectionReconciler) SyncNow() *dbus.Error {
+	n.RequestSync()
+	return nil
+}
+
+// RequestSync asks the sync loop to start a fresh sync. It never blocks: if a request is already
+// pending, new requests are coalesced into it.
+func (n *NetworkConnectionReconciler) RequestSync() {
+	select {
+	case n.syncRequests <- struct{}{}:
+	default:
+		// A request is already pending; the sync loop will pick it up.
+	}
+}
+
+// runSyncLoop owns the sync lifecycle state so that it is only ever accessed from a single goroutine.
+// Every request cancels any in-flight sync and starts a fresh one ("restart fresh").
+func (n *NetworkConnectionReconciler) runSyncLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("[syncLoop] context closed")
+			if n.syncCtxCancel != nil {
+				n.syncCtxCancel()
+			}
+			n.wg.Wait()
+			return
+		case <-n.syncRequests:
+			n.startSync(ctx)
+		}
+	}
+}
+
+// startSync cancels any in-flight sync, waits for it to stop, and starts a fresh sync with its
+// network keepalive. It must only be called from the sync loop goroutine.
+func (n *NetworkConnectionReconciler) startSync(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	if n.syncCtxCancel != nil {
+		n.syncCtxCancel()
+	}
+	n.wg.Wait()
+	syncCtx, cancel := context.WithCancel(ctx)
+	n.syncCtxCancel = cancel
+	n.wg.Add(2)
+	go func() {
+		defer n.wg.Done()
+		n.keepNetworkAlive(syncCtx)
+	}()
+	go func() {
+		defer n.wg.Done()
+		// Stop the keepalive loop once the sync is over.
+		defer cancel()
+		n.sync(syncCtx)
+		if n.config.AutoUpdate {
+			n.updateNow()
+		}
+	}()
 }
 
 func (n *NetworkConnectionReconciler) Run(ctx context.Context) {
@@ -74,35 +174,9 @@ func (n *NetworkConnectionReconciler) Run(ctx context.Context) {
 				log.Println("Received unexpected signal", signal.Name)
 				continue
 			}
-			n.HandleWmNetworkConnected(ctx)
+			n.RequestSync()
 		}
 	}
-}
-
-func (n *NetworkConnectionReconciler) HandleWmNetworkConnected(ctx context.Context) {
-	if n.syncCtxCancel != nil {
-		n.syncCtxCancel()
-	}
-	n.wg.Wait()
-	n.syncCtx, n.syncCtxCancel = context.WithCancel(ctx)
-	n.wg.Add(2)
-	go func() {
-		defer n.wg.Done()
-		n.keepNetworkAlive(n.syncCtx)
-	}()
-	go func() {
-		defer n.wg.Done()
-		defer func() {
-			if n.syncCtx.Err() == nil {
-				n.syncCtxCancel()
-				n.syncCtxCancel = nil
-			}
-		}()
-		n.sync(n.syncCtx)
-		if n.config.AutoUpdate {
-			n.updateNow()
-		}
-	}()
 }
 
 func (n *NetworkConnectionReconciler) keepNetworkAlive(ctx context.Context) {
@@ -114,12 +188,19 @@ func (n *NetworkConnectionReconciler) keepNetworkAlive(ctx context.Context) {
 			log.Println("[keepNetworkAlive] context closed")
 			return
 		case <-ticker.C:
-			obj := n.conn.Object("com.github.shermp.nickeldbus", "/nickeldbus")
-			call := obj.Call("com.github.shermp.nickeldbus.wfmConnectWirelessSilently", 0)
-			if call.Err != nil {
-				log.Println("Failed to notify Nickel", call.Err)
-			}
+			n.connectWirelessSilently()
 		}
+	}
+}
+
+// connectWirelessSilently asks Nickel to bring up the wireless connection without showing the network
+// dialog. The keepalive loop uses it to prevent Nickel from dropping the connection while a sync is in
+// progress.
+func (n *NetworkConnectionReconciler) connectWirelessSilently() {
+	obj := n.conn.Object(nickelDBusName, nickelDBusPath)
+	call := obj.Call("com.github.shermp.nickeldbus.wfmConnectWirelessSilently", 0)
+	if call.Err != nil {
+		log.Println("Failed to connect wireless silently", call.Err)
 	}
 }
 
@@ -136,7 +217,7 @@ func (n *NetworkConnectionReconciler) dispatchMessages(ctx context.Context) {
 }
 
 func (n *NetworkConnectionReconciler) rescanBooks() {
-	obj := n.conn.Object("com.github.shermp.nickeldbus", "/nickeldbus")
+	obj := n.conn.Object(nickelDBusName, nickelDBusPath)
 	call := obj.Call("com.github.shermp.nickeldbus.pfmRescanBooks", 0)
 	if call.Err != nil {
 		log.Println("Failed to rescan books", call.Err)
@@ -144,10 +225,15 @@ func (n *NetworkConnectionReconciler) rescanBooks() {
 }
 
 func (n *NetworkConnectionReconciler) notifyNickel(message string) {
-	obj := n.conn.Object("com.github.shermp.nickeldbus", "/nickeldbus")
+	notifyNickelMessage(n.conn, message)
+	time.Sleep(time.Second * 5)
+}
+
+// notifyNickelMessage shows a toast in the Nickel UI, best effort.
+func notifyNickelMessage(conn *dbus.Conn, message string) {
+	obj := conn.Object(nickelDBusName, nickelDBusPath)
 	call := obj.Call("com.github.shermp.nickeldbus.mwcToast", 0, 5000, "NextCloud Kobo Syncer", message)
 	if call.Err != nil {
 		log.Println("Failed to notify Nickel", call.Err)
 	}
-	time.Sleep(time.Second * 5)
 }

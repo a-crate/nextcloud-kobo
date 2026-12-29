@@ -221,6 +221,12 @@ func generateFilesString(filesMap map[string][]string) (filesString string) {
 	return
 }
 
+// partSuffix is appended to the local file path to build the temporary path used while a file is
+// being downloaded. Temporary files are renamed into place once the download completes, so a
+// canceled sync or a crash never leaves a truncated file at the final path. Stale temporary files
+// are removed by the next sync pass.
+const partSuffix = ".part"
+
 func downloadFile(client *gowebdav.Client, remoteFilePath, localFilePath string) error {
 	log.Printf("Downloading file %s to %s\n", remoteFilePath, localFilePath)
 	remoteFileReader, err := client.ReadStream(remoteFilePath) // Assuming ReadStream returns an io.ReadCloser
@@ -230,15 +236,32 @@ func downloadFile(client *gowebdav.Client, remoteFilePath, localFilePath string)
 	//nolint:errcheck
 	defer remoteFileReader.Close()
 
-	localFileWriter, err := os.Create(path.Clean(localFilePath))
-	if err != nil {
-		return fmt.Errorf("error creating local file %s: %w", localFilePath, err)
-	}
-	//nolint:errcheck
-	defer localFileWriter.Close()
+	return writeLocalFile(path.Clean(localFilePath), remoteFileReader)
+}
 
-	if _, err = io.Copy(localFileWriter, remoteFileReader); err != nil {
-		return fmt.Errorf("error writing to local file %s: %w", localFilePath, err)
+// writeLocalFile streams r to a temporary file next to localFilePath and renames it into place.
+func writeLocalFile(localFilePath string, r io.Reader) (err error) {
+	tempFilePath := localFilePath + partSuffix
+	localFileWriter, err := os.Create(path.Clean(tempFilePath))
+	if err != nil {
+		return fmt.Errorf("error creating local file %s: %w", tempFilePath, err)
+	}
+	if _, err = io.Copy(localFileWriter, r); err != nil {
+		//nolint:errcheck
+		localFileWriter.Close()
+		//nolint:errcheck
+		os.Remove(tempFilePath)
+		return fmt.Errorf("error writing to local file %s: %w", tempFilePath, err)
+	}
+	if err = localFileWriter.Close(); err != nil {
+		//nolint:errcheck
+		os.Remove(tempFilePath)
+		return fmt.Errorf("error closing local file %s: %w", tempFilePath, err)
+	}
+	if err = os.Rename(tempFilePath, localFilePath); err != nil {
+		//nolint:errcheck
+		os.Remove(tempFilePath)
+		return fmt.Errorf("error renaming %s to %s: %w", tempFilePath, localFilePath, err)
 	}
 	log.Println("Downloaded file", localFilePath)
 	return nil

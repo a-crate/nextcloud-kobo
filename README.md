@@ -21,6 +21,7 @@ is not guaranteed.
 - **Support for Multiple Remotes**: Manage and sync multiple Nextcloud endpoints and folders.
 - **Daemon Mode**: Runs quietly in the background as a daemon process.
 - **Efficient Syncing**: Downloads only updated or new files to minimize data usage and speed up synchronization.
+- **Manual Sync**: Trigger a sync on demand from the NickelMenu entry (optional) or from the command line.
 
 ## Installation
 
@@ -67,6 +68,24 @@ remotes:
 
 Once installed and configured, the Nextcloud Sync Daemon will automatically sync the specified folders every time your
 Kobo eReader connects to the internet.
+
+### Manual Sync
+
+Besides the automatic sync that runs every time the device connects to the internet, a sync can be
+triggered manually:
+
+- If [NickelMenu](https://github.com/pgaskin/NickelMenu) is installed, a **Nextcloud sync now** item is
+  added to the main menu. Tapping it asks the running daemon to sync immediately.
+- From a shell (telnet or SSH), or from any other launcher such as KFMon, run:
+
+  ```
+  /usr/local/nextcloud-kobo/nextcloud-kobo -request-sync
+  ```
+
+The request is forwarded to the running daemon, which cancels any sync in progress and starts a fresh
+one, so a manual sync always picks up the latest changes in your Nextcloud folders. The result is reported
+with a toast, like for automatic syncs. NickelMenu is optional: the daemon itself only depends on
+NickelDBus.
 
 ### Logs
 

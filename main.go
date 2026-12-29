@@ -15,7 +15,11 @@ func main() {
 	configFilePath := flag.String("config-file", "", "The path to the yaml config file")
 	basePath := flag.String("base-path", "", "The base path to use for relative paths in the config file")
 	sync := flag.Bool("sync", false, "Run the syncer at startup")
+	requestSync := flag.Bool("request-sync", false, "Ask the running daemon to sync now and exit")
 	flag.Parse()
+	if *requestSync {
+		os.Exit(pkg.RequestSync())
+	}
 	config, err := pkg.LoadConfig(*configFilePath, *basePath)
 	if err != nil {
 		log.Println("NextCloud Kobo syncer failed at loading config")
@@ -25,7 +29,7 @@ func main() {
 	ctx := SetupSignalHandler()
 	controller := pkg.NewNetworkConnectionReconciler(config, ctx)
 	if *sync {
-		controller.HandleWmNetworkConnected(ctx)
+		controller.RequestSync()
 	}
 	controller.Run(ctx)
 }
