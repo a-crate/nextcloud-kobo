@@ -2,6 +2,7 @@ package pkg
 
 import (
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path"
@@ -46,6 +47,11 @@ type Remote struct {
 	// relative to the base path (the -base-path flag, /mnt/onboard/nextcloud on the Kobo). This allows
 	// syncing folders outside of the managed base directory.
 	AbsPath bool `yaml:"abs_path,omitempty"`
+	// TwoWay enables bidirectional synchronization for this remote. It defaults to false, in which case
+	// only remote changes are downloaded to the device. When true, files added, modified or deleted on
+	// the device are also uploaded to the remote, and deletions on either side are propagated to the
+	// other. A per-remote snapshot of the last successful sync is kept to detect changes on both sides.
+	TwoWay bool `yaml:"two_way,omitempty"`
 
 	// remoteURL is the parsed and processed URL that we will use to connect to the remote server
 	remoteURL    *url.URL
@@ -77,6 +83,9 @@ func LoadConfig(configFilePath, basePath string) (*Config, error) {
 		err = config.Remotes[i].validateAndSetup(filepath.Clean(basePath))
 		if err != nil {
 			return nil, err
+		}
+		if config.Remotes[i].TwoWay {
+			log.Printf("Two-way sync enabled for remote %s", config.Remotes[i].String())
 		}
 	}
 

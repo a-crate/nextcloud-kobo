@@ -22,6 +22,8 @@ is not guaranteed.
 - **Daemon Mode**: Runs quietly in the background as a daemon process.
 - **Efficient Syncing**: Downloads only updated or new files to minimize data usage and speed up synchronization.
 - **Manual Sync**: Trigger a sync on demand from the NickelMenu entry (optional) or from the command line.
+- **Two-Way Sync (optional)**: When enabled per remote, files added, changed or deleted on the Kobo are uploaded to Nextcloud
+too, and deletions are synchronized in both directions. Off by default.
 
 ## Installation
 
@@ -123,6 +125,34 @@ To uninstall the Nextcloud Sync Daemon, create an empty file named `UNINSTALL` i
   remote, the target should be a dedicated folder, and any mount point it lives on (such as an SD card) must already
   be mounted when the sync runs. `/`, `/mnt` and `/mnt/onboard` are rejected, since syncing into them would delete the
   Kobo system files.
+- **two_way**: Set to `true` to also synchronize changes made on the Kobo back to Nextcloud (see below). Defaults to `false`.
+
+### Two-Way Sync
+
+By default the synchronization is one-way: files are downloaded from Nextcloud to the Kobo, and files deleted on the
+server are deleted on the device. Setting `two_way: true` on a remote makes the synchronization bidirectional:
+
+- Files added or modified on the Kobo (for instance books copied into the folder over USB or with another application) are
+uploaded to Nextcloud on the next sync.
+- Files deleted on the Kobo are deleted on the server, and files deleted on the server are deleted on the Kobo.
+- Conflicts, where a file changed on both sides since the last sync, are resolved by keeping the version with the newer
+modification time. When both modification times are within two seconds of each other, or when one of them looks like it
+was produced by a device with a wrong clock, both versions are kept: the one from the Kobo is uploaded as
+`name (conflict).ext` and the one from the server keeps the original name.
+
+Two-way sync relies on a per-remote snapshot of the last successful synchronization, stored in
+`/mnt/onboard/.adds/nextcloud-kobo/state/`, to tell a file that was deleted from one that was never there. The first
+synchronization after enabling `two_way` records the current content of both sides as the starting point without
+transferring the files that already exist on both. Files that exist only on the Kobo are uploaded and files that exist
+only on the server are downloaded, as usual.
+
+Notes:
+
+- The remote must allow uploads: with a share link, the share must have uploading enabled. A remote that rejects
+uploads fails the sync of that remote without deleting anything.
+- A sync is aborted before anything is deleted when listing either side fails (for instance when the network drops),
+so a transient error never causes deletions.
+- Temporary files (`*.part`) and hidden files (whose name starts with a dot) are never synchronized.
 
 ## Contributing
 

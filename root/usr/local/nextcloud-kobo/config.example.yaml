@@ -6,6 +6,7 @@ remotes:
     password: doe
     remote_folder: /my-remote-folder/ # Do not set if using a share link
     local_path: share2/
+    two_way: true # Also upload files added, changed or deleted on the Kobo (default: false)
   - url: https://nextcloud.jdoe.com/s/abc123
     password: doe
     local_path: share3/
