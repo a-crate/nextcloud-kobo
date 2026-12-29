@@ -58,6 +58,9 @@ remotes:
 - url: https://nextcloud.jdoe.com/s/abc123
   password: doe
   local_path: share3/
+- url: https://nextcloud.jdoe.com/s/abc123
+  local_path: /mnt/sd/books # Outside /mnt/onboard/nextcloud: requires abs_path (see below)
+  abs_path: true
 ```
 
 4. **Reboot your Kobo**: Safely eject your Kobo device from your computer and reboot it to apply the changes.
@@ -112,8 +115,14 @@ To uninstall the Nextcloud Sync Daemon, create an empty file named `UNINSTALL` i
 - **userName**: Your Nextcloud username. Leave empty if you are using a share link.
 - **password**: Your Nextcloud password or the share link password.
 - **remoteFolder**: The folder on the Nextcloud server that you want to sync. Leave empty if you are using a share link.
-- **localPath**: The path on your Kobo device where the files will be synchronized. It is a relative path that will be
- created in the `/mnt/onboard/nextcloud` directory.
+- **localPath**: The path on your Kobo device where the files will be synchronized. By default it is a relative path that
+  will be created in the `/mnt/onboard/nextcloud` directory.
+- **absPath**: Set to `true` to treat `localPath` as an absolute path on the device instead (for example
+  `/mnt/sd/books` or `/mnt/onboard/Books`), so folders outside `/mnt/onboard/nextcloud` can be synced. The path must
+  start with `/` (`~` is not expanded). Because the sync deletes every local file that no longer exists on the
+  remote, the target should be a dedicated folder, and any mount point it lives on (such as an SD card) must already
+  be mounted when the sync runs. `/`, `/mnt` and `/mnt/onboard` are rejected, since syncing into them would delete the
+  Kobo system files.
 
 ## Contributing
 

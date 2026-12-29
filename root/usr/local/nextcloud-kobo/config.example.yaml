@@ -9,3 +9,7 @@ remotes:
   - url: https://nextcloud.jdoe.com/s/abc123
     password: doe
     local_path: share3/
+  # A remote syncing outside of /mnt/onboard/nextcloud: local_path is used as an absolute path
+  # - url: https://nextcloud.jdoe.com/s/abc123
+  #   local_path: /mnt/sd/books
+  #   abs_path: true
