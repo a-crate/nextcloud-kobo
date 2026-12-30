@@ -446,6 +446,60 @@ func TestSyncTwoWayIgnoresFATTimestampTruncation(t *testing.T) {
 	assert.Equal(t, []string{book}, report.Uploaded)
 }
 
+// roundTripFunc adapts a function to http.RoundTripper for tests that need to react to a response.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestSyncTwoWayInterruptedSyncResumesWhereItStopped(t *testing.T) {
+	dav, server, r, snapPath := twoWayFixture(t)
+	local := r.LocalPath
+
+	// Baseline with two files, then both change on the device.
+	dav.set("/a.epub", "A")
+	dav.set("/z.epub", "Z")
+	writeTestFile(t, filepath.Join(local, "a.epub"), "A")
+	writeTestFile(t, filepath.Join(local, "z.epub"), "Z")
+	_, err := runTwoWay(t, server, r, snapPath)
+	require.NoError(t, err)
+	writeTestFile(t, filepath.Join(local, "a.epub"), "A2")
+	setMTime(t, filepath.Join(local, "a.epub"), testBaseTime.Add(time.Hour))
+	writeTestFile(t, filepath.Join(local, "z.epub"), "Z2")
+	setMTime(t, filepath.Join(local, "z.epub"), testBaseTime.Add(2*time.Hour))
+
+	// The connection drops right after the first upload.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := fakeClient(server)
+	client.SetTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := http.DefaultTransport.RoundTrip(req)
+		if err == nil && req.Method == "PUT" && resp.StatusCode == http.StatusCreated {
+			cancel()
+		}
+		return resp, err
+	}))
+	report := &remoteReport{}
+	err = syncTwoWay(client, ctx, r, snapPath, report)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{filepath.Join(local, "a.epub")}, report.Uploaded)
+	assert.Equal(t, "A2", mustRemoteContent(t, dav, "/a.epub"))
+
+	// The next pass resumes with z.epub instead of downloading a.epub back: the upload of a.epub
+	// was recorded in the snapshot, although the sync as a whole was interrupted.
+	report, err = runTwoWay(t, server, r, snapPath)
+	require.NoError(t, err)
+	assert.Empty(t, report.Downloaded, "an uploaded file must not be downloaded back after an interruption")
+	assert.Equal(t, []string{filepath.Join(local, "z.epub")}, report.Uploaded)
+	assert.Equal(t, "Z2", mustRemoteContent(t, dav, "/z.epub"))
+
+	// And then there is nothing left to do.
+	report, err = runTwoWay(t, server, r, snapPath)
+	require.NoError(t, err)
+	assert.Equal(t, 0, report.count())
+}
+
 func TestSyncTwoWayConflictKeepsBothVersions(t *testing.T) {
 	dav, server, r, snapPath := twoWayFixture(t)
 	local := r.LocalPath

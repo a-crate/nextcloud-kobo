@@ -53,6 +53,27 @@ const (
 	actionForget
 )
 
+// String renders a kind of action for the logs.
+func (k actionKind) String() string {
+	switch k {
+	case actionBaseline:
+		return "baseline"
+	case actionUpload:
+		return "upload"
+	case actionDownload:
+		return "download"
+	case actionConflict:
+		return "conflict"
+	case actionDeleteLocal:
+		return "delete local"
+	case actionDeleteRemote:
+		return "delete remote"
+	case actionForget:
+		return "forget"
+	}
+	return "unknown"
+}
+
 // action is a single step of the synchronization plan for a remote.
 type action struct {
 	// rel is the path of the file relative to the root of the synchronized folder, with slash
@@ -351,9 +372,11 @@ func localPathFor(root, rel string) (string, error) {
 }
 
 // syncTwoWay synchronizes the remote r in both directions, filling report with what it did. The
-// snapshot at snapPath records the state of both sides at the end of the last successful sync; it is
-// only saved when the whole remote succeeds, so that a failed sync is simply retried from the last
-// known good state.
+// snapshot at snapPath records the state of both sides of every file whose change has been applied,
+// and is saved after each of them. An interrupted sync therefore resumes where it stopped instead of
+// replaying the whole plan: replaying an upload from a stale snapshot would make the next pass
+// download the file back, because the upload changed the remote side in the meantime. Files whose
+// change failed or was never reached are not recorded, so they are simply planned again.
 func syncTwoWay(client *gowebdav.Client, ctx context.Context, r *Remote, snapPath string, report *remoteReport) (err error) {
 	sizer := &uploadSizer{}
 	client.SetInterceptor(sizer.intercept)
@@ -377,11 +400,12 @@ func syncTwoWay(client *gowebdav.Client, ctx context.Context, r *Remote, snapPat
 	}
 	log.Printf("Two-way sync of %s: %d change(s) to apply\n", r.String(), len(plan))
 
-	for _, a := range plan {
+	for i, a := range plan {
 		if err = ctx.Err(); err != nil {
 			log.Println("The context has been canceled. Interrupting...")
 			return err
 		}
+		log.Printf("Applying change %d/%d for %s: %s %s\n", i+1, len(plan), r.String(), a.kind, a.rel)
 		localPath, err := localPathFor(r.LocalPath, a.rel)
 		if err != nil {
 			return err
@@ -430,8 +454,11 @@ func syncTwoWay(client *gowebdav.Client, ctx context.Context, r *Remote, snapPat
 			snap.remove(a.rel)
 			report.Deleted = append(report.Deleted, localPath)
 		}
+		if err = saveSnapshot(snapPath, snap); err != nil {
+			return err
+		}
 	}
-	return saveSnapshot(snapPath, snap)
+	return nil
 }
 
 // syncConflict keeps both versions of a file that changed on both sides and that cannot be ordered by
