@@ -38,6 +38,7 @@ if [ -f /mnt/onboard/.adds/nextcloud-kobo/UNINSTALL ]; then
   rm -rf /usr/local/nextcloud-kobo
   rm -rf /mnt/onboard/.adds/nextcloud-kobo
   rm -f /mnt/onboard/.adds/nm/nextcloud-kobo
+  rm -f /etc/dbus-1/system.d/com-github-aleskandro-nextcloudkobo.conf
   rm -rf /etc/rules.d/*nextcloud-kobo*.rules
   exit 0
 fi

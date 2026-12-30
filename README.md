@@ -92,6 +92,11 @@ one, so a manual sync always picks up the latest changes in your Nextcloud folde
 with a toast, like for automatic syncs. NickelMenu is optional: the daemon itself only depends on
 NickelDBus.
 
+The D-Bus system bus on the Kobo only lets root own names that are explicitly allowed by a policy
+file, so the package installs `/etc/dbus-1/system.d/com-github-aleskandro-nextcloudkobo.conf` (the same
+approach NickelDBus uses). The policy is read when the D-Bus daemon starts, so a reboot is required
+after installing or updating before manual sync requests are accepted.
+
 ### Logs
 
 Logs are generated in the `/mnt/onboard/.adds/nextcloud-kobo/nextcloud-kobo.log` directory on your Kobo device. 
