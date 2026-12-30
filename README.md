@@ -79,7 +79,7 @@ Kobo eReader connects to the internet.
 Besides the automatic sync that runs every time the device connects to the internet, a sync can be
 triggered manually:
 
-- If [NickelMenu](https://github.com/pgaskin/NickelMenu) is installed, a **Nextcloud sync now** item is
+- If [NickelMenu](https://github.com/pgaskin/NickelMenu) is installed, a **Nextcloud sync** item is
   added to the main menu. Tapping it asks the running daemon to sync immediately.
 - From a shell (telnet or SSH), or from any other launcher such as KFMon, run:
 

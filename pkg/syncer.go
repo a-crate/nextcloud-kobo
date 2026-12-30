@@ -46,7 +46,9 @@ func (r *remoteReport) String() (filesString string) {
 	return
 }
 
-func (n *NetworkConnectionReconciler) sync(ctx context.Context) {
+// sync runs one synchronization pass. When manual is set (the user asked for it), the outcome is
+// always reported with a toast, even when nothing was updated or the network was unavailable.
+func (n *NetworkConnectionReconciler) sync(ctx context.Context, manual bool) {
 	var (
 		reports       map[string]*remoteReport
 		nUpdatedFiles int
@@ -56,9 +58,13 @@ func (n *NetworkConnectionReconciler) sync(ctx context.Context) {
 	defer cancel()
 	if err = checkNetwork(checkNetworkCtx); err != nil {
 		log.Println("Network connection failed", err)
-		if !errors.Is(err, networkConnectionFailedErr) {
-			n.toastsChan <- fmt.Sprintf("Failed to sync: %s\n%s", err.Error(), generateFilesString(nil))
+		if errors.Is(err, networkConnectionFailedErr) {
+			if manual {
+				n.toastsChan <- "Sync failed: the network connection is not available"
+			}
+			return
 		}
+		n.toastsChan <- fmt.Sprintf("Failed to sync: %s\n%s", err.Error(), generateFilesString(nil))
 		return
 	}
 	reports, err = n.syncRemotes(ctx)
@@ -75,6 +81,9 @@ func (n *NetworkConnectionReconciler) sync(ctx context.Context) {
 		n.toastsChan <- fmt.Sprintf("Sync failed: %s\n%s", err.Error(), generateFilesString(reports))
 	case nUpdatedFiles > 0:
 		n.toastsChan <- fmt.Sprintf("Synced %d files:\n%s", nUpdatedFiles, generateFilesString(reports))
+	case manual:
+		// A manual sync must always say something, even when it found nothing to do.
+		n.toastsChan <- "Sync finished: no new files"
 	default:
 		log.Println("No files updated")
 	}
