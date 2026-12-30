@@ -1,1 +1,1 @@
-menu_item : main : Nextcloud sync now : cmd_spawn : quiet : /usr/local/nextcloud-kobo/nextcloud-kobo -request-sync
+menu_item : main : Nextcloud sync : cmd_spawn : quiet : /usr/local/nextcloud-kobo/nextcloud-kobo -request-sync

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -30,6 +31,9 @@ type NetworkConnectionReconciler struct {
 	// syncRequests is the trigger channel of the sync loop. It is buffered so that requests can be
 	// coalesced without ever blocking the caller.
 	syncRequests chan struct{}
+	// manualSyncPending records whether the next sync was requested manually (menu or -request-sync), so
+	// that the user always gets a toast even when nothing changed. Coalesced requests are treated as manual.
+	manualSyncPending atomic.Bool
 	// The fields below are owned by the sync loop goroutine and must not be accessed elsewhere.
 	wg            sync.WaitGroup
 	syncCtxCancel context.CancelFunc
@@ -89,9 +93,16 @@ func (n *NetworkConnectionReconciler) SyncNow() *dbus.Error {
 	return nil
 }
 
-// RequestSync asks the sync loop to start a fresh sync. It never blocks: if a request is already
-// pending, new requests are coalesced into it.
+// RequestSync asks the sync loop to start a fresh, manually requested sync: the outcome is always
+// reported with a toast, even if nothing changed. It never blocks.
 func (n *NetworkConnectionReconciler) RequestSync() {
+	n.manualSyncPending.Store(true)
+	n.requestSync()
+}
+
+// requestSync triggers the sync loop without blocking: if a request is already pending, new requests are
+// coalesced into it. Network events use it directly; manual requests go through RequestSync.
+func (n *NetworkConnectionReconciler) requestSync() {
 	select {
 	case n.syncRequests <- struct{}{}:
 	default:
@@ -138,7 +149,8 @@ func (n *NetworkConnectionReconciler) startSync(ctx context.Context) {
 		defer n.wg.Done()
 		// Stop the keepalive loop once the sync is over.
 		defer cancel()
-		n.sync(syncCtx)
+		manual := n.manualSyncPending.Swap(false)
+		n.sync(syncCtx, manual)
 		if n.config.AutoUpdate {
 			n.updateNow()
 		}
@@ -174,7 +186,7 @@ func (n *NetworkConnectionReconciler) Run(ctx context.Context) {
 				log.Println("Received unexpected signal", signal.Name)
 				continue
 			}
-			n.RequestSync()
+			n.requestSync()
 		}
 	}
 }

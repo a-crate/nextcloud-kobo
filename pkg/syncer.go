@@ -16,7 +16,9 @@ import (
 	"github.com/studio-b12/gowebdav"
 )
 
-func (n *NetworkConnectionReconciler) sync(ctx context.Context) {
+// sync runs one synchronization pass. When manual is set (the user asked for it), the outcome is
+// always reported with a toast, even when nothing was updated or the network was unavailable.
+func (n *NetworkConnectionReconciler) sync(ctx context.Context, manual bool) {
 	var (
 		filesMap      map[string][]string
 		nUpdatedFiles int
@@ -26,9 +28,17 @@ func (n *NetworkConnectionReconciler) sync(ctx context.Context) {
 	defer cancel()
 	if err = checkNetwork(checkNetworkCtx); err != nil {
 		log.Println("Network connection failed", err)
-		if !errors.Is(err, networkConnectionFailedErr) {
-			n.toastsChan <- fmt.Sprintf("Failed to sync: %s\n%s", err.Error(), generateFilesString(filesMap))
+		if errors.Is(err, networkConnectionFailedErr) {
+			if manual {
+				n.toastsChan <- "Sync failed: the network connection is not available"
+			}
+			return
 		}
+		if manual {
+			n.toastsChan <- fmt.Sprintf("Sync failed: %s", err.Error())
+			return
+		}
+		n.toastsChan <- fmt.Sprintf("Failed to sync: %s\n%s", err.Error(), generateFilesString(filesMap))
 		return
 	}
 	filesMap, err = n.syncRemotes(ctx)
@@ -40,6 +50,12 @@ func (n *NetworkConnectionReconciler) sync(ctx context.Context) {
 	}
 	if nUpdatedFiles > 0 {
 		n.toastsChan <- fmt.Sprintf("Synced %d files:\n%s", nUpdatedFiles, generateFilesString(filesMap))
+	} else if manual {
+		if err != nil {
+			n.toastsChan <- fmt.Sprintf("Sync failed: %s", err.Error())
+		} else {
+			n.toastsChan <- "Sync finished: no new files"
+		}
 	} else {
 		log.Println("No files updated")
 	}
