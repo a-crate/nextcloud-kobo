@@ -97,6 +97,15 @@ func TestPlanTwoWay(t *testing.T) {
 			want:   map[string]actionKind{},
 		},
 		{
+			name: "a device modification time truncated by the FAT resolution is not a modification",
+			// Recorded right after the download with an odd second, listed again after a reboot with
+			// the even second FAT actually stored.
+			local:  map[string]fileEntry{"a.epub": entryAt(base.Add(-time.Second), 10)},
+			remote: map[string]fileEntry{"a.epub": r},
+			snap:   snapshotWith(map[string]*fileSnapshot{"a.epub": syncedA}),
+			want:   map[string]actionKind{},
+		},
+		{
 			name:   "a file modified locally is uploaded",
 			local:  map[string]fileEntry{"a.epub": entryAt(later, 11)},
 			remote: map[string]fileEntry{"a.epub": r},
@@ -403,6 +412,38 @@ func TestSyncTwoWayRoundTrip(t *testing.T) {
 	assert.False(t, stillThere, "a local deletion is propagated to the remote")
 	snap = loadSnapshotForTest(t, snapPath)
 	assert.Equal(t, []string{"Books/New Book/n.epub", "Books/a.epub"}, sortedSnapshotPaths(snap))
+}
+
+func TestSyncTwoWayIgnoresFATTimestampTruncation(t *testing.T) {
+	dav, server, r, snapPath := twoWayFixture(t)
+	local := r.LocalPath
+	book := filepath.Join(local, "Books", "a.epub")
+
+	// Baseline: the file is recorded with the modification time the kernel reports right after the
+	// download.
+	dav.set("/Books/a.epub", "A1")
+	writeTestFile(t, book, "A1")
+	_, err := runTwoWay(t, server, r, snapPath)
+	require.NoError(t, err)
+	before := snapshotBytes(t, snapPath)
+	puts := dav.puts
+	info, err := os.Stat(book)
+	require.NoError(t, err)
+
+	// After a reboot the file is listed with the time FAT stored, one second earlier. That is not a
+	// modification: nothing is uploaded and the snapshot is left untouched.
+	setMTime(t, book, info.ModTime().Add(-time.Second))
+	report, err := runTwoWay(t, server, r, snapPath)
+	require.NoError(t, err)
+	assert.Equal(t, 0, report.count())
+	assert.Equal(t, puts, dav.puts)
+	assert.Equal(t, before, snapshotBytes(t, snapPath))
+
+	// A real modification, further back than the tolerance, is still uploaded.
+	setMTime(t, book, info.ModTime().Add(mtimeTolerance+time.Second))
+	report, err = runTwoWay(t, server, r, snapPath)
+	require.NoError(t, err)
+	assert.Equal(t, []string{book}, report.Uploaded)
 }
 
 func TestSyncTwoWayConflictKeepsBothVersions(t *testing.T) {

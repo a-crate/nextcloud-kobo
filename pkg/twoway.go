@@ -17,9 +17,12 @@ import (
 	"github.com/studio-b12/gowebdav"
 )
 
-// mtimeTolerance is the window within which the modification times of a file that changed on both
-// sides are considered equal, so that both versions are kept instead of the newer one winning.
-// The Kobo user storage is a FAT filesystem, whose modification times have a two second resolution.
+// mtimeTolerance is the window within which two modification times of a file are considered equal: a
+// file on the device whose modification time moved by less than this is unchanged, and a file that
+// changed on both sides within this window keeps both versions instead of the newer one winning.
+// The Kobo user storage is a FAT filesystem, whose modification times have a two second resolution:
+// the kernel truncates odd seconds when a timestamp is written to disk, so a modification time read
+// right after a file was written can be one second off once the file is listed again after a reboot.
 const mtimeTolerance = 2 * time.Second
 
 // conflictWord is inserted into the name of a file to name a conflict copy: "name (conflict).ext".
@@ -102,7 +105,7 @@ func planTwoWay(local, remote map[string]fileEntry, snap *remoteSnapshot) []acti
 				transfers = append(transfers, a)
 				continue
 			}
-			localChanged := l.size != s.LocalSize || !l.mtime.Equal(s.LocalMTime)
+			localChanged := l.size != s.LocalSize || !sameMTime(l.mtime, s.LocalMTime)
 			remoteChanged := remoteChangedSince(r, s)
 			switch {
 			case !localChanged && !remoteChanged:
@@ -152,6 +155,16 @@ func planTwoWay(local, remote map[string]fileEntry, snap *remoteSnapshot) []acti
 		}
 	}
 	return append(transfers, deletes...)
+}
+
+// sameMTime reports whether two modification times of a file on the device are equal within
+// mtimeTolerance, so that the truncation of FAT timestamps is not mistaken for a modification.
+func sameMTime(a, b time.Time) bool {
+	d := a.Sub(b)
+	if d < 0 {
+		d = -d
+	}
+	return d <= mtimeTolerance
 }
 
 // remoteChangedSince reports whether a remote file changed since the last sync. The ETag is used when

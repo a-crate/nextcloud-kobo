@@ -159,6 +159,8 @@ uploads fails the sync of that remote without deleting anything.
 so a transient error never causes deletions.
 - Temporary files (`*.part` on the device, `*.nkpart` on the server) and hidden files (whose name starts
   with a dot) are never synchronized.
+- Modification times on the device are compared with a two second tolerance, the resolution of the Kobo
+  user storage, so that a timestamp truncated by the filesystem is not mistaken for a modification.
 
 ## Contributing
 
