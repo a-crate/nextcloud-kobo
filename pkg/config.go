@@ -2,6 +2,7 @@ package pkg
 
 import (
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path"
@@ -42,6 +43,15 @@ type Remote struct {
 	RemoteFolder string `yaml:"remote_folder,omitempty"`
 	// LocalPath is the local path to sync the remote folder to
 	LocalPath string `yaml:"local_path"`
+	// AbsPath, when true, means LocalPath is an absolute path on the device filesystem instead of a path
+	// relative to the base path (the -base-path flag, /mnt/onboard/nextcloud on the Kobo). This allows
+	// syncing folders outside of the managed base directory.
+	AbsPath bool `yaml:"abs_path,omitempty"`
+	// TwoWay enables bidirectional synchronization for this remote. It defaults to false, in which case
+	// only remote changes are downloaded to the device. When true, files added, modified or deleted on
+	// the device are also uploaded to the remote, and deletions on either side are propagated to the
+	// other. A per-remote snapshot of the last successful sync is kept to detect changes on both sides.
+	TwoWay bool `yaml:"two_way,omitempty"`
 
 	// remoteURL is the parsed and processed URL that we will use to connect to the remote server
 	remoteURL    *url.URL
@@ -74,9 +84,21 @@ func LoadConfig(configFilePath, basePath string) (*Config, error) {
 		if err != nil {
 			return nil, err
 		}
+		if config.Remotes[i].TwoWay {
+			log.Printf("Two-way sync enabled for remote %s", config.Remotes[i].String())
+		}
 	}
 
 	return config, nil
+}
+
+// forbiddenLocalPaths lists the absolute local_path values that an abs_path remote may not sync into.
+// The sync removes every local entry that is missing remotely, so syncing into one of these would
+// delete the Kobo system files (.kobo), the daemon's own configuration (.adds) or the whole storage.
+var forbiddenLocalPaths = map[string]struct{}{
+	"/":            {},
+	"/mnt":         {},
+	"/mnt/onboard": {},
 }
 
 func (r *Remote) validateAndSetup(basePath string) error {
@@ -85,6 +107,9 @@ func (r *Remote) validateAndSetup(basePath string) error {
 	}
 	if r.LocalPath == "" {
 		return fmt.Errorf("local path is required")
+	}
+	if r.AbsPath && !filepath.IsAbs(r.LocalPath) {
+		return fmt.Errorf("local_path must be an absolute path when abs_path is true")
 	}
 	// if URL is a shared link, username should not be set
 	if r.Username != "" && strings.Contains(r.URL, "/s/") {
@@ -121,7 +146,15 @@ func (r *Remote) validateAndSetup(basePath string) error {
 	webdavPath, _ := url.Parse("public.php/webdav")
 	r.remoteURL = baseURL.ResolveReference(webdavPath)
 	r.printableURL = fmt.Sprintf("%s:%s", r.remoteURL.Host, r.LocalPath)
-	r.LocalPath = path.Join(basePath, r.LocalPath)
+	if r.AbsPath {
+		r.LocalPath = filepath.Clean(r.LocalPath)
+		if _, forbidden := forbiddenLocalPaths[r.LocalPath]; forbidden {
+			return fmt.Errorf("local_path %s is not allowed with abs_path: syncing into it would delete the Kobo system files",
+				r.LocalPath)
+		}
+	} else {
+		r.LocalPath = path.Join(basePath, r.LocalPath)
+	}
 
 	return nil
 }

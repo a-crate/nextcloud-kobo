@@ -16,11 +16,41 @@ import (
 	"github.com/studio-b12/gowebdav"
 )
 
+// remoteReport describes what a sync did for one remote. Every list holds local paths.
+type remoteReport struct {
+	Downloaded []string // files downloaded from the remote
+	Uploaded   []string // files uploaded from the device
+	Deleted    []string // local paths of files deleted on one side, whose deletion was propagated to the other side
+	Conflicts  []string // conflict copies created for files changed on both sides
+}
+
+// count returns the number of files the sync did something with.
+func (r *remoteReport) count() int {
+	return len(r.Downloaded) + len(r.Uploaded) + len(r.Deleted) + len(r.Conflicts)
+}
+
+// String renders the report, one line per file, for the toast and the logs.
+func (r *remoteReport) String() (filesString string) {
+	for _, file := range r.Downloaded {
+		filesString += fmt.Sprintf("  - %s\n", file)
+	}
+	for _, file := range r.Uploaded {
+		filesString += fmt.Sprintf("  - %s (uploaded)\n", file)
+	}
+	for _, file := range r.Deleted {
+		filesString += fmt.Sprintf("  - %s (deleted)\n", file)
+	}
+	for _, file := range r.Conflicts {
+		filesString += fmt.Sprintf("  - %s (conflict copy)\n", file)
+	}
+	return
+}
+
 // sync runs one synchronization pass. When manual is set (the user asked for it), the outcome is
 // always reported with a toast, even when nothing was updated or the network was unavailable.
 func (n *NetworkConnectionReconciler) sync(ctx context.Context, manual bool) {
 	var (
-		filesMap      map[string][]string
+		reports       map[string]*remoteReport
 		nUpdatedFiles int
 		err           error
 	)
@@ -34,39 +64,45 @@ func (n *NetworkConnectionReconciler) sync(ctx context.Context, manual bool) {
 			}
 			return
 		}
-		if manual {
-			n.toastsChan <- fmt.Sprintf("Sync failed: %s", err.Error())
-			return
-		}
-		n.toastsChan <- fmt.Sprintf("Failed to sync: %s\n%s", err.Error(), generateFilesString(filesMap))
+		n.toastsChan <- fmt.Sprintf("Failed to sync: %s\n%s", err.Error(), generateFilesString(nil))
 		return
 	}
-	filesMap, err = n.syncRemotes(ctx)
+	reports, err = n.syncRemotes(ctx)
 	if err != nil {
 		log.Println("An error occurred during synchronization", err)
 	}
-	for _, files := range filesMap {
-		nUpdatedFiles += len(files)
+	for _, report := range reports {
+		nUpdatedFiles += report.count()
 	}
-	if nUpdatedFiles > 0 {
-		n.toastsChan <- fmt.Sprintf("Synced %d files:\n%s", nUpdatedFiles, generateFilesString(filesMap))
-	} else if manual {
-		if err != nil {
-			n.toastsChan <- fmt.Sprintf("Sync failed: %s", err.Error())
-		} else {
-			n.toastsChan <- "Sync finished: no new files"
-		}
-	} else {
+	switch {
+	case err != nil:
+		// Partial progress is reported along with the error: a remote that failed does not undo what
+		// the other remotes did.
+		n.toastsChan <- fmt.Sprintf("Sync failed: %s\n%s", err.Error(), generateFilesString(reports))
+	case nUpdatedFiles > 0:
+		n.toastsChan <- fmt.Sprintf("Synced %d files:\n%s", nUpdatedFiles, generateFilesString(reports))
+	case manual:
+		// A manual sync must always say something, even when it found nothing to do.
+		n.toastsChan <- "Sync finished: no new files"
+	default:
 		log.Println("No files updated")
 	}
+	if err == nil || nUpdatedFiles > 0 {
+		// Whatever was downloaded must show up in the library, even when another remote failed.
+		n.rescanBooks()
+	}
+	if err != nil {
+		log.Println("Sync failed")
+		return
+	}
 	log.Println("Sync successful")
-	n.rescanBooks()
 }
 
-func (n *NetworkConnectionReconciler) syncRemotes(ctx context.Context) (updatedFiles map[string][]string, err error) {
-	updatedFiles = make(map[string][]string)
+func (n *NetworkConnectionReconciler) syncRemotes(ctx context.Context) (reports map[string]*remoteReport, err error) {
+	reports = make(map[string]*remoteReport)
 	log.Println("Running sync")
-	for _, r := range n.config.Remotes {
+	for i := range n.config.Remotes {
+		r := &n.config.Remotes[i]
 		if err = ctx.Err(); err != nil {
 			log.Println("The context has been canceled. Interrupting...")
 			err = ctx.Err()
@@ -75,10 +111,16 @@ func (n *NetworkConnectionReconciler) syncRemotes(ctx context.Context) (updatedF
 		client := gowebdav.NewClient(r.remoteURL.String(), r.Username, r.Password)
 		// 10 Mb/s * 4 min * 60 s/min * 1/8 B/b = 300 MB per file/book max with a 10 Mbps connection(?)
 		client.SetTimeout(time.Minute * 4)
-		updatedFiles[r.String()], err = n.syncFolder(client, ctx, r.RemoteFolder, r.LocalPath)
+		report := &remoteReport{}
+		reports[r.String()] = report
+		if r.TwoWay {
+			err = syncTwoWay(client, ctx, r, snapshotPath(n.config.configPath, r), report)
+		} else {
+			report.Downloaded, err = n.syncFolder(client, ctx, r.RemoteFolder, r.LocalPath)
+		}
 		if err != nil {
 			log.Println("error syncing folder", r.String(), err)
-			return updatedFiles, fmt.Errorf("error syncing folder %s: %s", r.String(), err)
+			return reports, fmt.Errorf("error syncing folder %s: %w", r.String(), err)
 		}
 		log.Println("Synced remote", r.String())
 	}
@@ -227,12 +269,14 @@ func checkNetwork(ctx context.Context) error {
 	return fmt.Errorf("network connection failed")
 }
 
-func generateFilesString(filesMap map[string][]string) (filesString string) {
-	for remote, files := range filesMap {
-		filesString += fmt.Sprintf("Remote: %s\n", remote)
-		for _, file := range files {
-			filesString += fmt.Sprintf("  - %s\n", file)
+// generateFilesString renders what the sync did for each remote, for the toast and the logs.
+func generateFilesString(reports map[string]*remoteReport) (filesString string) {
+	for remote, report := range reports {
+		if report == nil || report.count() == 0 {
+			continue
 		}
+		filesString += fmt.Sprintf("Remote: %s\n", remote)
+		filesString += report.String()
 	}
 	return
 }
