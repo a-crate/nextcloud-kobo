@@ -145,8 +145,9 @@ modification time. When both modification times are within two seconds of each o
 was produced by a device with a wrong clock, both versions are kept: the one from the Kobo is uploaded as
 `name (conflict).ext` and the one from the server keeps the original name.
 
-Two-way sync relies on a per-remote snapshot of the last successful synchronization, stored in
-`/mnt/onboard/.adds/nextcloud-kobo/state/`, to tell a file that was deleted from one that was never there. The first
+Two-way sync relies on a per-remote snapshot stored in `/mnt/onboard/.adds/nextcloud-kobo/state/`, saved as
+each change is applied, to tell a file that was deleted from one that was never there. An interrupted sync
+resumes from the changes it already applied instead of replaying them. The first
 synchronization after enabling `two_way` records the current content of both sides as the starting point without
 transferring the files that already exist on both. Files that exist only on the Kobo are uploaded and files that exist
 only on the server are downloaded, as usual.
