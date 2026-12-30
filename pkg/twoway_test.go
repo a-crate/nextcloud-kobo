@@ -256,6 +256,7 @@ func TestIsIgnored(t *testing.T) {
 	assert.True(t, isIgnored(".kobo"))
 	assert.True(t, isIgnored("book.epub"+partSuffix))
 	assert.True(t, isIgnored("snapshot.json.tmp"+partSuffix))
+	assert.True(t, isIgnored("book.epub"+uploadPartSuffix), "temporary upload files are ignored")
 	assert.False(t, isIgnored("book.epub"))
 	assert.False(t, isIgnored("a.part.epub"))
 	assert.False(t, isIgnored("Books"))
@@ -346,10 +347,11 @@ func TestSyncTwoWayRoundTrip(t *testing.T) {
 	assert.False(t, hasPart, "temporary files are never uploaded")
 	assert.Equal(t, "R1", mustContent(t, local, "Books/remote.epub"))
 
-	// Uploads go through a temporary file that is moved into place.
+	// Uploads go through a temporary file that is moved into place. The fake server refuses names
+	// ending in ".part" like Nextcloud 30 and later, so the temporary name must be something else.
 	assert.Equal(t, dav.puts, dav.moves)
 	for _, p := range dav.paths() {
-		assert.False(t, filepath.Ext(p) == partSuffix, "no temporary upload is left behind: %s", p)
+		assert.False(t, filepath.Ext(p) == uploadPartSuffix, "no temporary upload is left behind: %s", p)
 	}
 
 	// Nothing left to do: a second sync changes nothing.
@@ -455,10 +457,16 @@ func TestSyncTwoWayAbortsWithoutDeletingOrSaving(t *testing.T) {
 	dav.remove("/b.epub")
 	writeTestFile(t, filepath.Join(local, "new.epub"), "N")
 	dav.putStatus = http.StatusForbidden
+	dav.putBody = "Uploads are not allowed in a read-only share"
 
-	report, err := runTwoWay(t, server, r, snapPath)
+	// The daemon's client records the body of the error response, so that the reason given by the
+	// server ends up in the error.
+	client, transport := fakeClientWithTransport(server)
+	report := &remoteReport{}
+	err = transport.describe(syncTwoWay(client, context.Background(), r, snapPath, report))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "uploading file")
+	assert.Contains(t, err.Error(), "Uploads are not allowed in a read-only share", "the reason given by the server is reported")
 	assert.Empty(t, report.Deleted)
 	assert.FileExists(t, filepath.Join(local, "b.epub"), "no deletion is applied when a transfer fails")
 	assert.Equal(t, before, snapshotBytes(t, snapPath), "a failed sync leaves the snapshot untouched")

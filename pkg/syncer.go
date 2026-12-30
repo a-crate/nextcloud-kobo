@@ -108,7 +108,7 @@ func (n *NetworkConnectionReconciler) syncRemotes(ctx context.Context) (reports 
 			err = ctx.Err()
 			return
 		}
-		client := gowebdav.NewClient(r.remoteURL.String(), r.Username, r.Password)
+		client, transport := newWebDAVClient(r)
 		// 10 Mb/s * 4 min * 60 s/min * 1/8 B/b = 300 MB per file/book max with a 10 Mbps connection(?)
 		client.SetTimeout(time.Minute * 4)
 		report := &remoteReport{}
@@ -119,6 +119,9 @@ func (n *NetworkConnectionReconciler) syncRemotes(ctx context.Context) (reports 
 			report.Downloaded, err = n.syncFolder(client, ctx, r.RemoteFolder, r.LocalPath)
 		}
 		if err != nil {
+			// gowebdav only reports the status code of a rejected request; the server explains itself
+			// in the response body, which describe recovers from the transport.
+			err = transport.describe(err)
 			log.Println("error syncing folder", r.String(), err)
 			return reports, fmt.Errorf("error syncing folder %s: %w", r.String(), err)
 		}

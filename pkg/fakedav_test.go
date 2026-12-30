@@ -28,6 +28,8 @@ type fakeDAV struct {
 	modTime map[string]time.Time
 	// putStatus, when not zero, is returned instead of 201 for every PUT (e.g. 403 for a read-only share).
 	putStatus int
+	// putBody is sent with putStatus instead of an empty body, like a server that explains itself.
+	putBody string
 	// listStatus, when not zero, is returned for every PROPFIND (e.g. 404 for a revoked share).
 	listStatus int
 
@@ -46,6 +48,15 @@ func newFakeDAV() *fakeDAV {
 // fakeClient returns a gowebdav client rooted at the fake server, like the syncer creates for a remote.
 func fakeClient(server *httptest.Server) *gowebdav.Client {
 	return gowebdav.NewClient(server.URL+"/public.php/webdav", "", "")
+}
+
+// fakeClientWithTransport returns fakeClient, wrapped in the transport that records error response
+// bodies like the client of the daemon does.
+func fakeClientWithTransport(server *httptest.Server) (*gowebdav.Client, *errorBodyTransport) {
+	transport := &errorBodyTransport{base: http.DefaultTransport}
+	client := fakeClient(server)
+	client.SetTransport(transport)
+	return client, transport
 }
 
 func (d *fakeDAV) set(p, content string) {
@@ -242,8 +253,16 @@ func (d *fakeDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "PUT":
 		body, _ := io.ReadAll(r.Body)
+		// Like Nextcloud 30 and later, which reserves ".part" and ".filepart" for its own chunked
+		// uploads and refuses to store files with those extensions.
+		if strings.HasSuffix(p, ".part") || strings.HasSuffix(p, ".filepart") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`<?xml version="1.0"?><d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns"><s:message>Filename is a reserved word</s:message></d:error>`))
+			return
+		}
 		if d.putStatus != 0 {
 			w.WriteHeader(d.putStatus)
+			_, _ = w.Write([]byte(d.putBody))
 			return
 		}
 		d.puts++

@@ -157,7 +157,8 @@ Notes:
 uploads fails the sync of that remote without deleting anything.
 - A sync is aborted before anything is deleted when listing either side fails (for instance when the network drops),
 so a transient error never causes deletions.
-- Temporary files (`*.part`) and hidden files (whose name starts with a dot) are never synchronized.
+- Temporary files (`*.part` on the device, `*.nkpart` on the server) and hidden files (whose name starts
+  with a dot) are never synchronized.
 
 ## Contributing
 

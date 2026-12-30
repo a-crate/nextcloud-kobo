@@ -202,11 +202,17 @@ func conflictRelPath(rel string, exists func(string) bool) string {
 	return candidate
 }
 
+// uploadPartSuffix is appended to the remote path of a file to build the temporary path used while a
+// file is being uploaded, like partSuffix does for downloads. It deliberately differs from partSuffix:
+// Nextcloud 30 and later reject every file name ending in ".part" or ".filepart" with "400 Bad Request",
+// because it uses those extensions for its own chunked uploads.
+const uploadPartSuffix = ".nkpart"
+
 // isIgnored reports whether a file or directory must never be synchronized. The temporary files created
 // by the syncer itself and hidden files are ignored on both sides, so that they are neither transferred
 // nor mistaken for deletions.
 func isIgnored(name string) bool {
-	return strings.HasPrefix(name, ".") || strings.HasSuffix(name, partSuffix)
+	return strings.HasPrefix(name, ".") || strings.HasSuffix(name, partSuffix) || strings.HasSuffix(name, uploadPartSuffix)
 }
 
 // listLocalFiles returns the files under root, keyed by their path relative to root. A missing root is
@@ -475,7 +481,7 @@ func recordSynced(snap *remoteSnapshot, rel, localPath string, client *gowebdav.
 // uploadFile uploads localFilePath to remoteFilePath. The file is first uploaded to a temporary remote
 // path and then moved into place, so that an interrupted upload never leaves a truncated file at the
 // final path, which the next sync would otherwise download over the good local copy. The temporary path
-// ends with partSuffix, so listings ignore it.
+// ends with uploadPartSuffix, so listings ignore it.
 func uploadFile(client *gowebdav.Client, sizer *uploadSizer, localFilePath, remoteFilePath string) error {
 	file, err := os.Open(localFilePath) // #nosec G304 -- localPathFor validated the path to be inside the sync folder
 	if err != nil {
@@ -488,7 +494,7 @@ func uploadFile(client *gowebdav.Client, sizer *uploadSizer, localFilePath, remo
 		return fmt.Errorf("error reading local file %s: %w", localFilePath, err)
 	}
 	log.Printf("Uploading file %s to %s\n", localFilePath, remoteFilePath)
-	tempRemotePath := remoteFilePath + partSuffix
+	tempRemotePath := remoteFilePath + uploadPartSuffix
 	if err = putFile(client, sizer, file, info.Size(), tempRemotePath); err != nil {
 		//nolint:errcheck
 		client.Remove(tempRemotePath)

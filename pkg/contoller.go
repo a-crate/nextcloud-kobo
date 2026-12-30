@@ -160,8 +160,10 @@ func (n *NetworkConnectionReconciler) startSync(ctx context.Context) {
 func (n *NetworkConnectionReconciler) Run(ctx context.Context) {
 	defer func() {
 		fmt.Println("Exiting network connection reconciler")
+		// godbus closes the registered signal channels itself when the connection is closed, which is
+		// what ends the loop when the bus goes away: closing it here again would panic.
+		//nolint:errcheck
 		n.conn.RemoveSignal(n.dbusChan)
-		close(n.dbusChan)
 		//nolint:errcheck
 		n.conn.Close()
 	}()
